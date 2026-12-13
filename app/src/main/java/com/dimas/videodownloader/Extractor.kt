@@ -14,6 +14,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
@@ -90,7 +91,32 @@ private fun looksLikeMedia(url: String, ignoreStreamPhp: Boolean = false): Boole
     if (AD_HINTS.any { lower.contains(it) }) return false
     val path = lower.substringBefore('?')
     return path.endsWith(".mp4") || path.endsWith(".m3u8") || path.endsWith(".webm") ||
-        (!ignoreStreamPhp && lower.contains("stream.php"))
+            (!ignoreStreamPhp && lower.contains("stream.php"))
+}
+
+private const val PAGE_META_JS = """
+(function(){
+  function m(p){var e=document.querySelector('meta[property="'+p+'"],meta[name="'+p+'"]');return e&&e.content?e.content:'';}
+  var v=document.querySelector('video');
+  var i=document.querySelector('img.thumbnail, .video-link img');
+  var poster=m('og:image')||m('twitter:image')||(v&&v.poster)||(i&&(i.currentSrc||i.src))||'';
+  var h=document.querySelector('h1');
+  var title=document.title||m('og:title')||m('twitter:title')||(h&&h.textContent)||'';
+  return JSON.stringify({title:title,poster:poster});
+})()
+"""
+
+/** Baca judul & URL poster dari halaman yang sedang terbuka di WebView. */
+private suspend fun readPageMeta(webView: WebView): Pair<String, String> {
+    val out = CompletableDeferred<String?>()
+    webView.evaluateJavascript(PAGE_META_JS) { out.complete(it) }
+    val raw = out.await() ?: return "" to ""
+    return try {
+        val json = (org.json.JSONTokener(raw).nextValue() as? String)?.let { org.json.JSONObject(it) }
+        (json?.optString("title").orEmpty().trim()) to (json?.optString("poster").orEmpty().trim())
+    } catch (e: Exception) {
+        "" to ""
+    }
 }
 
 /** Jalur 2: WebView tersembunyi yang memblokir pop-up/iklan lalu mencegat request video. */
@@ -99,13 +125,16 @@ suspend fun sniffVideoWithWebView(
     context: Context,
     targetUrl: String,
     timeoutMs: Long = 30_000L,
-    ignoreStreamPhp: Boolean = false
+    ignoreStreamPhp: Boolean = false,
+    /** Abaikan request halaman utama (mis. link .mp4 yang dibuka langsung); tangkap hanya media yang dimuat pemutarnya. */
+    ignoreMainFrame: Boolean = false
 ): ExtractedStream? = withContext(Dispatchers.Main) {
     val found = CompletableDeferred<ExtractedStream?>()
     val handler = Handler(Looper.getMainLooper())
     val targetRoot = rootDomain(Uri.parse(targetUrl).host.orEmpty())
     var pageTitle = ""
     val thumb = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    val pageDone = CompletableDeferred<Unit>()
 
     val webView = WebView(context)
     webView.settings.apply {
@@ -136,7 +165,7 @@ suspend fun sniffVideoWithWebView(
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             // Blokir redirect halaman utama ke domain lain (iklan)
             return request.isForMainFrame &&
-                rootDomain(request.url.host.orEmpty()) != targetRoot
+                    rootDomain(request.url.host.orEmpty()) != targetRoot
         }
 
         override fun shouldInterceptRequest(
@@ -148,10 +177,12 @@ suspend fun sniffVideoWithWebView(
             if (AD_HINTS.any { lower.contains(it) }) {
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
             }
+            if (ignoreMainFrame && request.isForMainFrame) return null
+
             // Elemen <video> memuat media dengan header Range / Sec-Fetch-Dest: video
             val byHeader = request.requestHeaders.any {
                 it.key.equals("Range", true) ||
-                    (it.key.equals("Sec-Fetch-Dest", true) && it.value.equals("video", true))
+                        (it.key.equals("Sec-Fetch-Dest", true) && it.value.equals("video", true))
             } && !SKIP_ASSET.containsMatchIn(lower)
             if ((looksLikeMedia(reqUrl, ignoreStreamPhp) || byHeader) && !found.isCompleted) {
                 val referer = request.requestHeaders["Referer"] ?: targetUrl
@@ -170,6 +201,7 @@ suspend fun sniffVideoWithWebView(
 
         override fun onPageFinished(view: WebView?, url: String?) {
             pageTitle = view?.title?.trim().orEmpty()
+            pageDone.complete(Unit)
             view?.evaluateJavascript(
                 """
                 (function(){
@@ -191,7 +223,31 @@ suspend fun sniffVideoWithWebView(
 
     try {
         webView.loadUrl(targetUrl)
-        withTimeoutOrNull(timeoutMs) { found.await() }
+        val stream = withTimeoutOrNull(timeoutMs) { found.await() } ?: return@withContext null
+
+        // Request video biasanya tertangkap SEBELUM halaman selesai dimuat, jadi judul & poster
+        // belum sempat terbaca. Ambil langsung dari halaman sekarang, sebelum WebView dihancurkan.
+        // Tunggu halaman selesai dimuat (maks 3 dtk), lalu baca; ulangi sebentar bila judul masih kosong.
+        withTimeoutOrNull(3_000L) { pageDone.await() }
+        var meta = withTimeoutOrNull(2_000L) { readPageMeta(webView) } ?: ("" to "")
+        repeat(3) {
+            if (meta.first.isBlank() && pageTitle.isBlank()) {
+                delay(500)
+                val again = withTimeoutOrNull(2_000L) { readPageMeta(webView) }
+                if (again != null) meta = again.first to again.second.ifBlank { meta.second }
+            }
+        }
+
+        var result = stream
+        val bestTitle = pageTitle.ifBlank { meta.first }
+        if (bestTitle.isNotBlank() && isFallbackName(result.fileName)) {
+            result = result.copy(fileName = sanitizeFileName(bestTitle))
+        }
+        if (result.thumbnailUrl == null && meta.second.isNotBlank()) {
+            val abs = runCatching { resolveUrl(targetUrl, unescapeHtml(meta.second)) }.getOrNull()
+            if (abs != null && abs.startsWith("http")) result = result.copy(thumbnailUrl = abs)
+        }
+        result
     } finally {
         handler.removeCallbacksAndMessages(null)
         webView.stopLoading()

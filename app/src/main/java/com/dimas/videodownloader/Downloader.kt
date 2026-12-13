@@ -64,8 +64,7 @@ suspend fun downloadToGallery(
                 return@runCatching downloadHls(context, url, referer, stream, onProgress)
             }
 
-            val conn = openConnection(url, referer, stream.cookie)
-            conn.connect()
+            val conn = connectWithFallbacks(url, referer, stream.cookie)
             val type = (conn.contentType ?: "").lowercase()
 
             when {
@@ -198,6 +197,26 @@ private suspend fun fetchWithRetry(url: String, referer: String, cookie: String?
     throw last ?: java.io.IOException("Gagal mengunduh segmen")
 }
 
+/** Pembungkus OutputStream yang mencatat jumlah byte yang ditulis. */
+private class CountingOutputStream(private val inner: OutputStream) : OutputStream() {
+    var count = 0L
+        private set
+
+    override fun write(b: Int) {
+        inner.write(b)
+        count++
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        inner.write(b, off, len)
+        count += len
+    }
+
+    override fun flush() = inner.flush()
+
+    override fun close() = inner.close()
+}
+
 /** Simpan ke Movies/Downloader lewat MediaStore (IS_PENDING) agar langsung muncul di Galeri. */
 private suspend fun saveToMediaStore(
     context: Context,
@@ -216,9 +235,11 @@ private suspend fun saveToMediaStore(
     val uri = resolver.insert(collection, values) ?: error("Gagal membuat entri MediaStore")
     return try {
         val out = resolver.openOutputStream(uri) ?: error("Gagal membuka OutputStream")
-        out.use { write(it) }
-        val size = resolver.query(uri, arrayOf(MediaStore.MediaColumns.SIZE), null, null, null)
-            ?.use { c -> if (c.moveToFirst()) c.getLong(0) else 0L } ?: 0L
+        // Hitung byte yang benar-benar tertulis. Kolom MediaStore.SIZE tidak bisa dipercaya selama
+        // IS_PENDING = 1 (di banyak HP nilainya masih 0 walau file sudah penuh tertulis).
+        val counter = CountingOutputStream(out)
+        counter.use { write(it) }
+        val size = counter.count
         if (size < MIN_VALID_BYTES) {
             error("File hasil unduhan terlalu kecil (${formatSize(size)}): server tidak memberi video. Coba lagi dengan VPN/WARP mati.")
         }

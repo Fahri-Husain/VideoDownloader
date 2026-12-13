@@ -12,10 +12,16 @@ import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import java.io.File
 
 private const val MAX_THUMB_WIDTH = 720
+private const val HEAD_BYTES = 4 * 1024 * 1024
+private const val MIN_HEAD_BYTES = 20_000
 
-class ThumbResult(val bitmap: ImageBitmap?, val note: String)
+/** [touchedStream] true bila URL stream ikut diakses (token-nya mungkin sudah terpakai). */
+class ThumbResult(val bitmap: ImageBitmap?, val note: String, val touchedStream: Boolean = false)
+
+private class FrameAttempt(val bitmap: Bitmap?, val reason: String)
 
 private fun Bitmap.limited(): Bitmap =
     if (width <= MAX_THUMB_WIDTH) this
@@ -63,15 +69,100 @@ private fun fetchPoster(url: String, referer: String): Bitmap? {
 }
 
 /**
- * Cover sebelum unduh: hanya gambar poster dari halaman. Sengaja TIDAK menyentuh URL stream,
- * karena token stream bisa terpakai/rusak bila diakses berkali-kali sebelum unduhan.
+ * Cadangan bila tidak ada poster: ambil ~4 MB pertama stream (header Range) ke file sementara,
+ * lalu ambil frame dari sana. Hanya berhasil bila stream langsung berupa video (bukan HTML/HLS)
+ * dan metadata MP4 (moov) ada di awal file.
  */
-suspend fun loadThumbnail(stream: ExtractedStream): ThumbResult = withContext(Dispatchers.IO) {
+private fun frameFromStreamHead(context: Context, stream: ExtractedStream): FrameAttempt {
+    val tmp = File.createTempFile("cover_", ".mp4", context.cacheDir)
+    try {
+        var written = 0L
+        val conn = try {
+            connectWithFallbacks(stream.streamUrl, stream.referer, stream.cookie) {
+                it.setRequestProperty("Range", "bytes=0-${HEAD_BYTES - 1}")
+            }
+        } catch (e: HttpStatusException) {
+            return FrameAttempt(null, "HTTP ${e.code}")
+        }
+        try {
+            val type = (conn.contentType ?: "").lowercase()
+            if (type.startsWith("text/") || type.startsWith("image/") ||
+                type.contains("json") || type.contains("mpegurl")
+            ) return FrameAttempt(null, "tipe $type")
+            conn.inputStream.use { input ->
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (written < HEAD_BYTES) {
+                        val n = input.read(buf, 0, minOf(buf.size.toLong(), HEAD_BYTES - written).toInt())
+                        if (n == -1) break
+                        out.write(buf, 0, n)
+                        written += n
+                    }
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+        if (written < MIN_HEAD_BYTES) return FrameAttempt(null, "data hanya $written B")
+
+        val r = MediaMetadataRetriever()
+        try {
+            r.setDataSource(tmp.absolutePath)
+            val f = bestFrame(r)
+            return FrameAttempt(f, if (f == null) "frame tak terbaca/hitam" else "")
+        } finally {
+            try { r.release() } catch (ignored: Exception) {}
+        }
+    } catch (e: Exception) {
+        return FrameAttempt(null, e.javaClass.simpleName)
+    } finally {
+        tmp.delete()
+    }
+}
+
+/**
+ * Cadangan kedua: biarkan MediaMetadataRetriever membaca URL stream sendiri (bisa loncat ke
+ * metadata di akhir file, dan mengerti HLS). Header Referer/Cookie disertakan.
+ */
+private fun frameFromRemote(stream: ExtractedStream): FrameAttempt {
+    val r = MediaMetadataRetriever()
+    return try {
+        val headers = HashMap<String, String>()
+        headers["User-Agent"] = USER_AGENT
+        if (stream.referer.isNotBlank()) headers["Referer"] = stream.referer
+        if (!stream.cookie.isNullOrBlank()) headers["Cookie"] = stream.cookie
+        r.setDataSource(stream.streamUrl, headers)
+        val f = bestFrame(r)
+        FrameAttempt(f, if (f == null) "frame tak terbaca/hitam" else "")
+    } catch (e: Exception) {
+        FrameAttempt(null, e.javaClass.simpleName)
+    } finally {
+        try { r.release() } catch (ignored: Exception) {}
+    }
+}
+
+/**
+ * Cover sebelum unduh: pakai poster dari halaman bila ada. Bila tidak ada (atau gagal dimuat),
+ * coba ambil frame dari potongan awal stream. Cadangan itu menyentuh URL stream, jadi hasilnya
+ * ditandai [ThumbResult.touchedStream] agar pemanggil bisa menyegarkan link sebelum unduh.
+ */
+suspend fun loadThumbnail(context: Context, stream: ExtractedStream): ThumbResult = withContext(Dispatchers.IO) {
     val poster = stream.thumbnailUrl
-        ?: return@withContext ThumbResult(null, "halaman tidak menyediakan poster; cover muncul setelah diunduh")
-    val bmp = runInterruptible { fetchPoster(poster, stream.referer) }
-    if (bmp != null) ThumbResult(bmp.asImageBitmap(), "")
-    else ThumbResult(null, "poster gagal dimuat; cover muncul setelah diunduh")
+    if (poster != null) {
+        val bmp = runInterruptible { fetchPoster(poster, stream.referer) }
+        if (bmp != null) return@withContext ThumbResult(bmp.asImageBitmap(), "")
+    }
+    val head = runInterruptible { frameFromStreamHead(context, stream) }
+    head.bitmap?.let { return@withContext ThumbResult(it.asImageBitmap(), "", touchedStream = true) }
+    val remote = runInterruptible { frameFromRemote(stream) }
+    remote.bitmap?.let { return@withContext ThumbResult(it.asImageBitmap(), "", touchedStream = true) }
+
+    val why = if (poster == null) "halaman tidak menyediakan poster" else "poster gagal dimuat"
+    ThumbResult(
+        null,
+        "$why; frame stream gagal (potongan awal: ${head.reason}; langsung: ${remote.reason}); cover muncul setelah diunduh",
+        touchedStream = true
+    )
 }
 
 /** Cover dari file hasil unduhan (lokal, andal): frame pertama yang tidak hitam. */

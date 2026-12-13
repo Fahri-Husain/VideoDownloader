@@ -125,8 +125,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadThumb(id: Int, stream: ExtractedStream) {
         update(id) { it.copy(thumbLoading = true) }
         viewModelScope.launch {
-            val res = loadThumbnail(stream)
-            update(id) { it.copy(thumb = res.bitmap, thumbLoading = false, thumbNote = res.note) }
+            val res = loadThumbnail(getApplication<Application>(), stream)
+            update(id) {
+                it.copy(
+                    thumb = res.bitmap, thumbLoading = false, thumbNote = res.note,
+                    // Stream (bertoken) sudah disentuh untuk cover: paksa link dicari ulang saat unduh
+                    resolvedAt = if (res.touchedStream && stream.streamUrl.contains('?')) 0L else it.resolvedAt
+                )
+            }
         }
     }
 
@@ -176,7 +182,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (System.currentTimeMillis() - item.resolvedAt > REFRESH_AFTER_MS) {
                 update(id) { it.copy(progress = -1f, message = "Menyegarkan link…") }
                 resolveAnyAdLink(ctx, item.sourceUrl)?.let { fresh ->
-                    stream = fresh.copy(thumbnailUrl = fresh.thumbnailUrl ?: stream.thumbnailUrl)
+                    // Jangan timpa nama yang sudah bagus dengan nama cadangan (video_<angka>)
+                    val keepName = !isFallbackName(stream.fileName) || isFallbackName(fresh.fileName)
+                    stream = fresh.copy(
+                        fileName = if (keepName) stream.fileName else fresh.fileName,
+                        thumbnailUrl = fresh.thumbnailUrl ?: stream.thumbnailUrl
+                    )
                     update(id) { it.copy(stream = stream, resolvedAt = System.currentTimeMillis()) }
                 }
             }
@@ -187,15 +198,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             var result = downloadToGallery(ctx, stream, onProgress)
 
-            if (result.exceptionOrNull() is NeedsBrowserException) {
+            val failure = result.exceptionOrNull()
+            // Server menolak (401/403) permintaan biasa -> buka lewat browser tersembunyi
+            val blocked = failure is HttpStatusException && (failure.code == 401 || failure.code == 403)
+            if (failure is NeedsBrowserException || blocked) {
                 update(id) { it.copy(progress = -1f, message = "Memakai browser tersembunyi…") }
-                val sniffed = sniffVideoWithWebView(ctx, item.sourceUrl, ignoreStreamPhp = true)
+                val sniffed = sniffVideoWithWebView(
+                    ctx, item.sourceUrl, ignoreStreamPhp = true, ignoreMainFrame = blocked
+                )
                 if (sniffed != null) {
                     update(id) { it.copy(progress = 0f, message = "Mengunduh…") }
                     result = downloadToGallery(
                         ctx,
                         sniffed.copy(
-                            fileName = sniffed.fileName.ifBlank { stream.fileName },
+                            fileName = if (sniffed.fileName.isBlank() || (isFallbackName(sniffed.fileName) && !isFallbackName(stream.fileName)))
+                                stream.fileName else sniffed.fileName,
                             thumbnailUrl = sniffed.thumbnailUrl ?: stream.thumbnailUrl
                         ),
                         onProgress
@@ -211,10 +228,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             message = "Tersimpan di Movies/Downloader • ${formatSize(saved.sizeBytes)}"
                         )
                     }
-                    // Cover dari file hasil unduhan (frame pertama yang tidak hitam)
-                    viewModelScope.launch {
-                        thumbnailFromSavedFile(ctx, saved.uri)?.let { bmp ->
-                            update(id) { it.copy(thumb = bmp, thumbNote = "") }
+                    // Cover dari file hasil unduhan hanya dipakai bila sebelumnya belum ada cover,
+                    // supaya gambar tidak berubah setelah diunduh.
+                    if (items.firstOrNull { it.id == id }?.thumb == null) {
+                        viewModelScope.launch {
+                            thumbnailFromSavedFile(ctx, saved.uri)?.let { bmp ->
+                                update(id) { if (it.thumb == null) it.copy(thumb = bmp, thumbNote = "") else it }
+                            }
                         }
                     }
                 },

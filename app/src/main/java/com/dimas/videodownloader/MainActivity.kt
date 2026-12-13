@@ -137,10 +137,13 @@ fun AppScreen(vm: MainViewModel) {
     }
 }
 
+/** Tinggi cover dibuat tetap, jadi kartu tidak berubah ukuran antara sebelum & sesudah diunduh. */
+private val ThumbHeight = 240.dp
+
 @Composable
 fun Thumbnail(bmp: ImageBitmap?, loading: Boolean, note: String) {
     Box(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color.Black),
+        modifier = Modifier.fillMaxWidth().height(ThumbHeight).clip(RoundedCornerShape(8.dp)).background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
         if (bmp != null) {
@@ -148,21 +151,17 @@ fun Thumbnail(bmp: ImageBitmap?, loading: Boolean, note: String) {
                 bitmap = bmp,
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)
+                modifier = Modifier.fillMaxSize()
             )
-        } else {
-            Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-                if (loading) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
-                } else if (note.isNotBlank()) {
-                    Text(
-                        "Cover tidak tersedia ($note)",
-                        color = Color.Gray,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-            }
+        } else if (loading) {
+            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+        } else if (note.isNotBlank()) {
+            Text(
+                "Cover tidak tersedia ($note)",
+                color = Color.Gray,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(12.dp)
+            )
         }
     }
 }
