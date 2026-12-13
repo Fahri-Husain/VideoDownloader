@@ -1,0 +1,18 @@
+[
+    {
+        "merged": "com.dimas.videodownloader.app-debug-40:/drawable_ic_website.png.flat",
+        "source": "com.dimas.videodownloader.app-main-42:/drawable/ic_website.png"
+    },
+    {
+        "merged": "com.dimas.videodownloader.app-debug-40:/drawable_ic_instagram.png.flat",
+        "source": "com.dimas.videodownloader.app-main-42:/drawable/ic_instagram.png"
+    },
+    {
+        "merged": "com.dimas.videodownloader.app-debug-40:/drawable_ic_tiktok.png.flat",
+        "source": "com.dimas.videodownloader.app-main-42:/drawable/ic_tiktok.png"
+    },
+    {
+        "merged": "com.dimas.videodownloader.app-debug-40:/drawable_ic_back.xml.flat",
+        "source": "com.dimas.videodownloader.app-main-42:/drawable/ic_back.xml"
+    }
+]
