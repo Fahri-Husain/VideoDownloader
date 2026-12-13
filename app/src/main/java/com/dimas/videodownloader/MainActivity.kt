@@ -2,6 +2,7 @@ package com.dimas.videodownloader
 
 import android.content.Intent
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -25,15 +26,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
@@ -48,15 +47,13 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-private val Blue = Color(0xFF4F7CF0)
-
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handleIntent(intent)
-        setContent { MaterialTheme { AppScreen(vm) } }
+        setContent { AppTheme { App(vm) } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -66,23 +63,40 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(i: Intent?) {
         if (i?.action == Intent.ACTION_SEND) {
-            i.getStringExtra(Intent.EXTRA_TEXT)?.let { vm.input = (vm.input + "\n" + it).trim() }
+            i.getStringExtra(Intent.EXTRA_TEXT)?.let {
+                vm.input = (vm.input + "\n" + it).trim()
+                vm.showWebsite = true
+            }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppScreen(vm: MainViewModel) {
+fun App(vm: MainViewModel) {
     val view = LocalView.current
     val busy = vm.busy
-    SideEffect { view.keepScreenOn = busy }   // layar tetap menyala selama proses berjalan
+    SideEffect { view.keepScreenOn = busy }
+
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        if (vm.showWebsite) {
+            BackHandler { vm.showWebsite = false }
+            WebsiteScreen(vm)
+        } else {
+            HomeScreen(onOpenWebsite = { vm.showWebsite = true })
+        }
+    }
+}
+
+@Composable
+fun WebsiteScreen(vm: MainViewModel) {
+    val busy = vm.busy
     val clipboard = LocalClipboardManager.current
     val readyCount = vm.items.count { it.status == ItemStatus.READY }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Video Downloader") }) }) { pad ->
+    Column(Modifier.fillMaxSize()) {
+        AppHeader(onBack = { vm.showWebsite = false })
         LazyColumn(
-            modifier = Modifier.padding(pad).fillMaxSize(),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -122,8 +136,7 @@ fun AppScreen(vm: MainViewModel) {
                         if (readyCount > 1) {
                             Button(
                                 modifier = Modifier.weight(1f),
-                                onClick = vm::downloadAll,
-                                colors = ButtonDefaults.buttonColors(containerColor = Blue)
+                                onClick = vm::downloadAll
                             ) { Text("Unduh Semua ($readyCount)") }
                         }
                         OutlinedButton(modifier = Modifier.weight(1f), onClick = vm::clearAll, enabled = !busy) {
@@ -193,8 +206,7 @@ fun ItemCard(item: QueueItem, vm: MainViewModel) {
                     Button(
                         onClick = { vm.download(item.id) },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(6.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Blue)
+                        shape = RoundedCornerShape(6.dp)
                     ) { Text("↓  Unduh Video") }
                     TextButton(onClick = { vm.remove(item.id) }) { Text("Hapus") }
                 }

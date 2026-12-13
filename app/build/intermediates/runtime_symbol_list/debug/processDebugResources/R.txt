@@ -45,12 +45,16 @@ int dimen notification_small_icon_size_as_large 0x7f030012
 int dimen notification_subtext_size 0x7f030013
 int dimen notification_top_pad 0x7f030014
 int dimen notification_top_pad_large_text 0x7f030015
+int drawable ic_back 0x7f040013
 int drawable ic_call_answer 0x7f040000
 int drawable ic_call_answer_low 0x7f040001
 int drawable ic_call_answer_video 0x7f040002
 int drawable ic_call_answer_video_low 0x7f040003
 int drawable ic_call_decline 0x7f040004
 int drawable ic_call_decline_low 0x7f040005
+int drawable ic_instagram 0x7f040014
+int drawable ic_tiktok 0x7f040015
+int drawable ic_website 0x7f040016
 int drawable notification_action_background 0x7f040006
 int drawable notification_bg 0x7f040007
 int drawable notification_bg_low 0x7f040008

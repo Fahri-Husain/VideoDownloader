@@ -1,3 +1,7 @@
 <resources>
-    <style name="Theme.VideoDownloader" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.VideoDownloader" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#151316</item>
+        <item name="android:statusBarColor">#151316</item>
+        <item name="android:navigationBarColor">#151316</item>
+    </style>
 </resources>

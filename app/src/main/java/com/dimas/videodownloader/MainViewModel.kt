@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     var input by mutableStateOf("")
+    var showWebsite by mutableStateOf(false)
     val items = mutableStateListOf<QueueItem>()
     var resolving by mutableStateOf(false)
         private set
